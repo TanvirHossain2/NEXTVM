@@ -32,6 +32,7 @@ import com.nextvm.feature.appmanager.AppManagerScreen
 import com.nextvm.feature.filemanager.FileManagerScreen
 import com.nextvm.feature.launcher.LauncherScreen
 import com.nextvm.feature.settings.SettingsScreen
+import com.nextvm.feature.vmscreen.VmScreen
 import dagger.hilt.android.AndroidEntryPoint
 
 @AndroidEntryPoint
@@ -144,6 +145,9 @@ fun NextVmApp() {
                 FileManagerScreen(
                     onNavigateBack = { navController.popBackStack() }
                 )
+            }
+            composable("vmscreen") {
+                VmScreen()
             }
         }
     }
