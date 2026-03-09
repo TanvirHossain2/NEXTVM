@@ -65,10 +65,12 @@ dependencies {
     implementation(project(":core:common"))
     implementation(project(":core:framework"))
     implementation(project(":core:services"))
+    implementation(project(":core:vm"))
     implementation(project(":feature:launcher"))
     implementation(project(":feature:appmanager"))
     implementation(project(":feature:settings"))
     implementation(project(":feature:filemanager"))
+    implementation(project(":feature:vmscreen"))
 
     // Compose
     implementation(platform(libs.compose.bom))

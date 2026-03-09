@@ -35,9 +35,11 @@ include(":core:designsystem")
 include(":core:common")
 include(":core:framework")
 include(":core:services")
+include(":core:vm")  // QEMU-based VM engine (real OS virtualization)
 
 // Feature modules
 include(":feature:launcher")
 include(":feature:appmanager")
 include(":feature:settings")
 include(":feature:filemanager")
+include(":feature:vmscreen")  // VM display and control screen
