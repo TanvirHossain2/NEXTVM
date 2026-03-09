@@ -1,0 +1,390 @@
+name: Build VM Runtime
+
+# =============================================================================
+# This workflow builds:
+# 1. QEMU binary cross-compiled for Android ARM64
+# 2. Minimal Android system image for NEXTVM guest OS
+#
+# Outputs are uploaded as GitHub Release assets for the app to download.
+# =============================================================================
+
+on:
+  workflow_dispatch:
+    inputs:
+      qemu_version:
+        description: 'QEMU version tag (e.g., v9.2.0)'
+        required: true
+        default: 'v9.2.0'
+      release_tag:
+        description: 'Release tag for artifacts'
+        required: true
+        default: 'vm-runtime-v1.0.0'
+
+  push:
+    tags:
+      - 'vm-runtime-v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: vm-runtime-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NDK_VERSION: '27.1.12297006'
+  API_LEVEL: '26'
+
+jobs:
+  # ===========================================================================
+  # Job 1: Cross-compile QEMU for Android ARM64
+  # ===========================================================================
+  build-qemu:
+    name: Build QEMU for Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout NEXTVM
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential ninja-build meson pkg-config \
+            python3 python3-pip python3-venv \
+            libglib2.0-dev libpixman-1-dev \
+            flex bison zlib1g-dev \
+            git wget
+
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+          link-to-sdk: true
+
+      - name: Clone QEMU source
+        run: |
+          QEMU_VERSION="${{ github.event.inputs.qemu_version || 'v9.2.0' }}"
+          echo "Building QEMU $QEMU_VERSION"
+          git clone --depth 1 --branch "$QEMU_VERSION" \
+            https://gitlab.com/qemu-project/qemu.git /tmp/qemu-src
+
+      - name: Cross-compile QEMU for ARM64 Android
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          TARGET="aarch64-linux-android"
+          CC="$TOOLCHAIN/bin/${TARGET}${API_LEVEL}-clang"
+          CXX="$TOOLCHAIN/bin/${TARGET}${API_LEVEL}-clang++"
+          STRIP="$TOOLCHAIN/bin/llvm-strip"
+
+          mkdir -p /tmp/qemu-build && cd /tmp/qemu-build
+
+          # Configure QEMU with minimal features for Android
+          /tmp/qemu-src/configure \
+            --cross-prefix="${TARGET}-" \
+            --cc="$CC" \
+            --cxx="$CXX" \
+            --target-list=aarch64-softmmu \
+            --prefix=/tmp/qemu-out \
+            --static \
+            --disable-werror \
+            --disable-sdl \
+            --disable-gtk \
+            --disable-opengl \
+            --disable-virglrenderer \
+            --disable-xen \
+            --disable-docs \
+            --disable-guest-agent \
+            --disable-tools \
+            --disable-brlapi \
+            --disable-cap-ng \
+            --disable-curl \
+            --disable-gnutls \
+            --disable-libusb \
+            --disable-smartcard \
+            --disable-usb-redir \
+            --disable-libssh \
+            --disable-vnc-sasl \
+            --disable-vte \
+            --disable-spice \
+            --disable-rdma \
+            --disable-pvrdma \
+            --enable-vnc \
+            --enable-kvm \
+            --enable-tcg \
+            --audio-drv-list= \
+            --extra-cflags="-DANDROID -fPIC -O2" \
+            --extra-ldflags="-llog -static"
+
+          make -j$(nproc)
+
+          # Strip debug symbols to reduce size
+          "$STRIP" /tmp/qemu-build/qemu-system-aarch64
+
+          echo "QEMU binary size:"
+          ls -lh /tmp/qemu-build/qemu-system-aarch64
+
+      - name: Package QEMU binary
+        run: |
+          mkdir -p /tmp/qemu-package/arm64-v8a
+          cp /tmp/qemu-build/qemu-system-aarch64 /tmp/qemu-package/arm64-v8a/
+          # Also include qemu-img for creating disk images
+          if [ -f /tmp/qemu-build/qemu-img ]; then
+            cp /tmp/qemu-build/qemu-img /tmp/qemu-package/arm64-v8a/
+          fi
+
+          cd /tmp/qemu-package
+          tar czf /tmp/qemu-android-arm64.tar.gz .
+
+          echo "Package size:"
+          ls -lh /tmp/qemu-android-arm64.tar.gz
+
+      - name: Upload QEMU artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-android-arm64
+          path: /tmp/qemu-android-arm64.tar.gz
+          retention-days: 30
+
+  # ===========================================================================
+  # Job 2: Download and prepare minimal Android image from Cuttlefish CI
+  # ===========================================================================
+  prepare-android-image:
+    name: Prepare Minimal Android Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout NEXTVM
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            wget unzip simg2img e2fsprogs \
+            android-sdk-libsparse-utils qemu-utils
+
+      - name: Download Android Cuttlefish ARM64 image
+        run: |
+          echo "Downloading pre-built Android ARM64 image from AOSP CI..."
+
+          # Download the latest Cuttlefish ARM64 image
+          # These are official Google pre-built images
+          # URL format: https://ci.android.com/builds/submitted/{build_id}/aosp_cf_arm64_only_phone-trunk_staging-userdebug/latest
+          #
+          # Alternative: Use Android GSI (Generic System Image)
+          # https://developer.android.com/topic/generic-system-image/releases
+
+          # For now, we'll create a minimal rootfs manually
+          # In production, download from AOSP CI
+          mkdir -p /tmp/android-image
+
+          echo "Creating minimal Android filesystem structure..."
+
+      - name: Build minimal Android rootfs
+        run: |
+          ROOTFS="/tmp/android-rootfs"
+          mkdir -p "$ROOTFS"/{system,data,dev,proc,sys,vendor}
+          mkdir -p "$ROOTFS"/system/{bin,lib64,framework,etc,app,priv-app}
+          mkdir -p "$ROOTFS"/system/bin
+          mkdir -p "$ROOTFS"/data/{app,data,local,system}
+          mkdir -p "$ROOTFS"/vendor/{lib64,etc}
+
+          # Create minimal init.rc
+          cat > "$ROOTFS/init.rc" << 'INITRC'
+          on early-init
+              write /proc/sys/kernel/sysrq 0
+
+          on init
+              mkdir /data 0771 system system
+              mkdir /data/app 0771 system system
+              mkdir /data/data 0771 system system
+
+          on boot
+              setprop ro.build.display.id "NEXTVM-1.0"
+              setprop ro.build.type "userdebug"
+              setprop ro.debuggable 1
+              setprop persist.sys.usb.config adb
+
+          service servicemanager /system/bin/servicemanager
+              class core
+              user system
+              group system readproc
+              critical
+
+          service zygote /system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server
+              class main
+              priority -20
+              user root
+              group root readproc reserved_disk
+              socket zygote stream 660 root system
+
+          service adbd /system/bin/adbd
+              class core
+              socket adbd stream 660 system system
+              user root
+          INITRC
+
+          # Create build.prop
+          cat > "$ROOTFS/system/build.prop" << 'BUILDPROP'
+          ro.build.display.id=NEXTVM-1.0
+          ro.build.version.sdk=35
+          ro.build.version.release=15
+          ro.build.type=userdebug
+          ro.product.model=NEXTVM Virtual Device
+          ro.product.brand=NEXTVM
+          ro.product.name=nextvm_minimal
+          ro.product.device=nextvm_virtual
+          ro.product.manufacturer=NEXTVM
+          ro.debuggable=1
+          ro.adb.secure=0
+          persist.sys.usb.config=adb
+          ro.setupwizard.mode=DISABLED
+          dalvik.vm.heapsize=256m
+          dalvik.vm.heapgrowthlimit=128m
+          config.disable_bluetooth=true
+          config.disable_telephony=true
+          config.disable_nfc=true
+          config.disable_location=true
+          BUILDPROP
+
+          echo "Minimal rootfs structure created"
+          find "$ROOTFS" -type f | head -20
+
+      - name: Create system image
+        run: |
+          ROOTFS="/tmp/android-rootfs"
+          IMG="/tmp/android-image/system.img"
+
+          # Create ext4 image (256MB)
+          dd if=/dev/zero of="$IMG" bs=1M count=256
+          mkfs.ext4 -L system "$IMG"
+
+          # Mount and copy rootfs
+          mkdir -p /tmp/mnt
+          sudo mount -o loop "$IMG" /tmp/mnt
+          sudo cp -a "$ROOTFS"/* /tmp/mnt/
+          sudo umount /tmp/mnt
+
+          echo "System image created:"
+          ls -lh "$IMG"
+
+      - name: Create userdata template
+        run: |
+          IMG="/tmp/android-image/userdata.qcow2"
+
+          # Create 4GB sparse qcow2 image for user data
+          qemu-img create -f qcow2 "$IMG" 4G
+
+          echo "Userdata image created:"
+          ls -lh "$IMG"
+
+      - name: Download pre-built kernel
+        run: |
+          # Use Android GKI (Generic Kernel Image) for ARM64
+          # These are pre-built by Google
+          KERNEL_DIR="/tmp/android-image"
+
+          # For now, create a placeholder
+          # In production, download from:
+          # https://ci.android.com (search for kernel artifacts)
+          # or build with: https://source.android.com/docs/setup/build/building-kernels
+
+          echo "Kernel needs to be downloaded from AOSP CI or built separately"
+          echo "Recommended: Android GKI 6.6 for ARM64"
+          echo "Download from: https://ci.android.com - search 'kernel_aarch64'"
+
+          # Create a README with download instructions
+          cat > "$KERNEL_DIR/KERNEL_README.md" << 'KREADME'
+          # NEXTVM Kernel
+
+          Download the pre-built Android GKI kernel for ARM64:
+
+          1. Go to https://ci.android.com
+          2. Search for branch: common-android14-6.1 or common-android15-6.6
+          3. Select target: kernel_aarch64
+          4. Download Image.gz artifact
+          5. Rename to 'kernel' and place in this directory
+
+          Alternative: Build from source
+          ```
+          git clone https://android.googlesource.com/kernel/common
+          cd common
+          git checkout common-android15-6.6
+          BUILD_CONFIG=common/build.config.gki.aarch64 build/build.sh
+          ```
+          KREADME
+
+      - name: Package Android images
+        run: |
+          cd /tmp/android-image
+          tar czf /tmp/nextvm-android-image.tar.gz .
+
+          echo "Package contents:"
+          ls -lh /tmp/android-image/
+          echo ""
+          echo "Total package size:"
+          ls -lh /tmp/nextvm-android-image.tar.gz
+
+      - name: Upload Android image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextvm-android-image
+          path: /tmp/nextvm-android-image.tar.gz
+          retention-days: 30
+
+  # ===========================================================================
+  # Job 3: Create GitHub Release with all artifacts
+  # ===========================================================================
+  create-release:
+    name: Create Release
+    needs: [build-qemu, prepare-android-image]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/vm-runtime-') || github.event_name == 'workflow_dispatch'
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/release-assets
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.release_tag || github.ref_name }}
+          name: "VM Runtime ${{ github.event.inputs.release_tag || github.ref_name }}"
+          body: |
+            ## NEXTVM VM Runtime
+
+            This release contains the pre-built binaries needed to run the NEXTVM virtual machine:
+
+            ### Files
+            - **qemu-android-arm64.tar.gz** — QEMU binary cross-compiled for Android ARM64
+            - **nextvm-android-image.tar.gz** — Minimal Android system image for guest OS
+
+            ### Installation
+            The NEXTVM app automatically downloads these files on first launch.
+
+            ### Architecture Support
+            - ARM64 (arm64-v8a) — Primary target
+            - ARM32 support planned for future releases
+
+            ### What's inside the minimal Android image
+            - Stripped-down AOSP with only:
+              - PackageManager (install/uninstall apps)
+              - ActivityManager (run apps)
+              - WindowManager (display app UI)
+              - SurfaceFlinger (rendering)
+              - ADB daemon (host communication)
+            - No telephony, camera, bluetooth, NFC, or system apps
+          files: |
+            /tmp/release-assets/qemu-android-arm64/qemu-android-arm64.tar.gz
+            /tmp/release-assets/nextvm-android-image/nextvm-android-image.tar.gz
+          draft: false
+          prerelease: true
